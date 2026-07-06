@@ -1,0 +1,34 @@
+// =============================================================================
+// 04 - Identify Common Installation Paths (path ranking across the org)
+// -----------------------------------------------------------------------------
+// Requirement #4: Find the most commonly used VS Code install path and show how
+//                 many devices/users use each path (e.g. "58 of 60 devices").
+//
+// Key trick: user-scoped installs contain the username in the path, e.g.
+//   C:\Users\jsmith\AppData\Local\Programs\Microsoft VS Code\Code.exe
+// We NORMALIZE the username to "<user>" so those all collapse to one bucket and
+// can be counted together, while still distinguishing system installs like
+//   C:\Program Files\Microsoft VS Code\Code.exe
+// =============================================================================
+DeviceProcessEvents
+| where Timestamp > ago(30d)
+| where FileName =~ "Code.exe"
+| where ProcessCommandLine !has "--type="
+| extend UserName = coalesce(AccountUpn, AccountName)
+// Collapse per-user paths into a single comparable bucket:
+| extend NormalizedInstallPath = replace_regex(FolderPath, @"(?i)C:\\Users\\[^\\]+", @"C:\Users\<user>")
+| summarize
+        DeviceCount = dcount(DeviceId),
+        UserCount   = dcount(UserName),
+        Devices     = make_set(DeviceName, 200),
+        Users       = make_set(UserName, 200),
+        Versions    = make_set(ProcessVersionInfoProductVersion, 20)
+    by NormalizedInstallPath
+| extend TotalDevices = toscalar(
+        DeviceProcessEvents
+        | where Timestamp > ago(30d)
+        | where FileName =~ "Code.exe" and ProcessCommandLine !has "--type="
+        | summarize dcount(DeviceId))
+| extend PercentOfDevices = round(100.0 * DeviceCount / TotalDevices, 1)
+| project NormalizedInstallPath, DeviceCount, PercentOfDevices, UserCount, Versions, Devices, Users
+| order by DeviceCount desc

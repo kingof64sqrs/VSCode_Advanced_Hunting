@@ -1,0 +1,43 @@
+// =============================================================================
+// 03 - VS Code Extension Details (Which extensions are installed + where)
+// -----------------------------------------------------------------------------
+// Requirement #3: Collect all installed VS Code extensions.
+// Returns: Extension Name, Extension ID, Extension Version, Extension Install
+//          Path, plus the owning User/Device.
+//
+// How extensions look on disk:
+//   VS Code installs extensions under the user profile:
+//     C:\Users\<user>\.vscode\extensions\<publisher>.<name>-<version>\
+//   e.g.  ms-python.python-2024.4.1\
+//         └── ExtensionId = "ms-python.python"   Version = "2024.4.1"
+//   Remote/WSL/Server variants live under ".vscode-server" / ".vscode-insiders".
+//
+// We watch DeviceFileEvents for files written inside that extensions folder and
+// parse the extension folder name into ID + version.
+// =============================================================================
+DeviceFileEvents
+| where Timestamp > ago(30d)
+| where FolderPath has_any (@"\.vscode\extensions\",
+                            @"\.vscode-insiders\extensions\",
+                            @"\.vscode-server\extensions\")
+| extend UserName = coalesce(InitiatingProcessAccountUpn, InitiatingProcessAccountName)
+// Capture the full path up to (and including) the extension's own folder:
+| extend ExtensionInstallPath = extract(@"(.*\\extensions\\[^\\]+)", 1, FolderPath)
+// Capture just the extension folder name, e.g. "ms-python.python-2024.4.1":
+| extend ExtFolder = extract(@"\\extensions\\([^\\]+)", 1, FolderPath)
+| where isnotempty(ExtFolder)
+// Split "<publisher>.<name>-<version>" into ID and Version:
+| extend ExtensionVersion = extract(@"-(\d+\.\d+\.\d+[^\\]*)$", 1, ExtFolder)
+| extend ExtensionId      = iff(isnotempty(ExtensionVersion),
+                                extract(@"^(.*)-\d+\.\d+\.\d+", 1, ExtFolder),
+                                ExtFolder)
+| extend ExtensionName    = ExtensionId          // publisher.name is the canonical name
+| where isnotempty(ExtensionId)
+| summarize InstallStatus = make_set(ActionType, 10),
+            LastSeen       = max(Timestamp)
+    by UserName, DeviceName, DeviceId,
+       ExtensionName, ExtensionId, ExtensionVersion, ExtensionInstallPath
+| project UserName, DeviceName, DeviceId,
+          ExtensionName, ExtensionId, ExtensionVersion,
+          ExtensionInstallPath, InstallStatus, LastSeen
+| order by DeviceName asc, ExtensionId asc

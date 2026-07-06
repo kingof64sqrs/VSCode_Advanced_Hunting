@@ -1,0 +1,54 @@
+// =============================================================================
+// 05 - Map Extensions to the Common Installation Path
+// -----------------------------------------------------------------------------
+// Requirement #5: For the single most common VS Code install path, list every
+//                 extension installed by the devices/users on that path, and
+//                 correlate each extension back to that install path.
+//
+// Flow:
+//   1) Rank normalized install paths -> pick the top one (the "common" path).
+//   2) Collect the set of devices that use that path.
+//   3) Pull those devices' extensions from DeviceFileEvents and roll them up.
+// =============================================================================
+let Lookback = 30d;
+// 1) The single most common (normalized) install path:
+let CommonPath =
+    DeviceProcessEvents
+    | where Timestamp > ago(Lookback)
+    | where FileName =~ "Code.exe" and ProcessCommandLine !has "--type="
+    | extend NormalizedInstallPath = replace_regex(FolderPath, @"(?i)C:\\Users\\[^\\]+", @"C:\Users\<user>")
+    | summarize DeviceCount = dcount(DeviceId) by NormalizedInstallPath
+    | top 1 by DeviceCount
+    | project NormalizedInstallPath;
+// 2) Devices whose install path matches that common path:
+let TargetDevices =
+    DeviceProcessEvents
+    | where Timestamp > ago(Lookback)
+    | where FileName =~ "Code.exe" and ProcessCommandLine !has "--type="
+    | extend NormalizedInstallPath = replace_regex(FolderPath, @"(?i)C:\\Users\\[^\\]+", @"C:\Users\<user>")
+    | where NormalizedInstallPath in (CommonPath)
+    | summarize arg_max(Timestamp, FolderPath) by DeviceId, DeviceName
+    | project DeviceId, DeviceName, VSCodeInstallPath = FolderPath;
+// 3) Extensions on those devices:
+DeviceFileEvents
+| where Timestamp > ago(Lookback)
+| where FolderPath has_any (@"\.vscode\extensions\",
+                            @"\.vscode-insiders\extensions\",
+                            @"\.vscode-server\extensions\")
+| extend ExtensionInstallPath = extract(@"(.*\\extensions\\[^\\]+)", 1, FolderPath)
+| extend ExtFolder = extract(@"\\extensions\\([^\\]+)", 1, FolderPath)
+| where isnotempty(ExtFolder)
+| extend ExtensionVersion = extract(@"-(\d+\.\d+\.\d+[^\\]*)$", 1, ExtFolder)
+| extend ExtensionId      = iff(isnotempty(ExtensionVersion),
+                                extract(@"^(.*)-\d+\.\d+\.\d+", 1, ExtFolder),
+                                ExtFolder)
+| where isnotempty(ExtensionId)
+| join kind=inner TargetDevices on DeviceId
+| summarize
+        DeviceCount   = dcount(DeviceId),
+        Devices       = make_set(DeviceName, 200),
+        Versions      = make_set(ExtensionVersion, 20),
+        InstallPaths  = make_set(ExtensionInstallPath, 20)
+    by ExtensionId, CommonInstallPath = tostring(VSCodeInstallPath)
+| project ExtensionId, DeviceCount, Versions, CommonInstallPath, InstallPaths, Devices
+| order by DeviceCount desc, ExtensionId asc

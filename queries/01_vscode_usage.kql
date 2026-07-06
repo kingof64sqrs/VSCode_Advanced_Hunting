@@ -1,0 +1,25 @@
+// =============================================================================
+// 01 - VS Code Usage Logs (Who is using VS Code, on which device, and when)
+// -----------------------------------------------------------------------------
+// Requirement #1: Collect logs of every user running Visual Studio Code.
+// Returns: User Name, Device Name, Device ID, and activity timestamps.
+//
+// Data source : DeviceProcessEvents (Microsoft Defender for Endpoint / M365 AH)
+// Detection   : The VS Code process is "Code.exe". The MAIN process is launched
+//               WITHOUT a "--type=" switch; renderer/gpu/utility helper
+//               processes always carry "--type=...", so we exclude them to
+//               avoid counting one launch many times.
+// Lookback    : Adjust the time window as needed (default 30 days).
+// =============================================================================
+DeviceProcessEvents
+| where Timestamp > ago(30d)
+| where FileName =~ "Code.exe"
+| where ProcessCommandLine !has "--type="          // keep only the main VS Code process
+| extend UserName = coalesce(AccountUpn, AccountName)
+| summarize
+        FirstSeen     = min(Timestamp),
+        LastSeen      = max(Timestamp),
+        LaunchCount   = count()
+    by UserName, DeviceName, DeviceId
+| project UserName, DeviceName, DeviceId, FirstSeen, LastSeen, LaunchCount
+| order by LastSeen desc

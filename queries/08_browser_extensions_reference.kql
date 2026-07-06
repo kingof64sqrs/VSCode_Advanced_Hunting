@@ -1,0 +1,29 @@
+// =============================================================================
+// 08 - (Reference) Browser Extension Downloads  -  Chrome / Edge .crx
+// -----------------------------------------------------------------------------
+// Provided by the requester as the style reference. Not VS Code related, but
+// kept here so the "extension inventory" theme is complete. Tracks browser
+// extension packages (.crx) being written to the Webstore Downloads folders.
+// =============================================================================
+DeviceFileEvents
+| where ActionType == "FileCreated"
+| where FolderPath has_any (
+        @"\Google\Chrome\User Data\Webstore Downloads\",
+        @"\Microsoft\Edge\User Data\Webstore Downloads\")
+| where FileName endswith ".crx"
+| extend Browser = case(
+        FolderPath has @"Google\Chrome",  "Chrome",
+        FolderPath has @"Microsoft\Edge", "Edge",
+        "Unknown")
+| extend ExtensionId = extract(@"([a-z]{32})", 1, FileName)
+| summarize arg_max(TimeGenerated, *) by DeviceName, FolderPath, FileName
+| project
+        TimeGenerated,
+        DeviceName,
+        Browser,
+        ExtensionId,
+        FileName,
+        FolderPath,
+        InitiatingProcessAccountName,
+        InitiatingProcessFileName
+| order by TimeGenerated desc

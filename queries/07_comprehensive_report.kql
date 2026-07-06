@@ -1,0 +1,55 @@
+// =============================================================================
+// 07 - Comprehensive Org-Wide Report (one row per device, everything rolled up)
+// -----------------------------------------------------------------------------
+// Requirement #8: A single query that answers, per device:
+//   Who / Which device / Where installed / Which version /
+//   Which extensions / Where extensions live / When collected.
+// (For the "most common path" and "extensions on that path" summaries, run
+//  queries 04 and 05 — this report is the per-device master view.)
+// =============================================================================
+let Lookback = 30d;
+// VS Code install + version + user, per device:
+let VSCode =
+    DeviceProcessEvents
+    | where Timestamp > ago(Lookback)
+    | where FileName =~ "Code.exe" and ProcessCommandLine !has "--type="
+    | extend UserName = coalesce(AccountUpn, AccountName)
+    | summarize arg_max(Timestamp, FolderPath, ProcessVersionInfoProductVersion, UserName)
+        by DeviceId, DeviceName
+    | project DeviceId, DeviceName, UserName,
+              VSCodeInstallPath = FolderPath,
+              VSCodeVersion     = ProcessVersionInfoProductVersion,
+              CollectedAt       = Timestamp;
+// Extensions rolled up per device:
+let Extensions =
+    DeviceFileEvents
+    | where Timestamp > ago(Lookback)
+    | where FolderPath has_any (@"\.vscode\extensions\",
+                                @"\.vscode-insiders\extensions\",
+                                @"\.vscode-server\extensions\")
+    | extend ExtFolder = extract(@"\\extensions\\([^\\]+)", 1, FolderPath)
+    | where isnotempty(ExtFolder)
+    | extend ExtensionVersion = extract(@"-(\d+\.\d+\.\d+[^\\]*)$", 1, ExtFolder)
+    | extend ExtensionId      = iff(isnotempty(ExtensionVersion),
+                                    extract(@"^(.*)-\d+\.\d+\.\d+", 1, ExtFolder),
+                                    ExtFolder)
+    | extend ExtensionInstallPath = extract(@"(.*\\extensions\\[^\\]+)", 1, FolderPath)
+    | where isnotempty(ExtensionId)
+    | summarize
+            ExtensionCount    = dcount(ExtensionId),
+            Extensions        = make_set(strcat(ExtensionId, "@", ExtensionVersion), 500),
+            ExtensionRootPath = take_any(extract(@"(.*\\extensions)\\", 1, FolderPath))
+        by DeviceId;
+VSCode
+| join kind=leftouter Extensions on DeviceId
+| project
+        UserName,
+        DeviceName,
+        DeviceId,
+        VSCodeInstallPath,
+        VSCodeVersion,
+        ExtensionRootPath,
+        ExtensionCount,
+        Extensions,
+        CollectedAt
+| order by DeviceName asc

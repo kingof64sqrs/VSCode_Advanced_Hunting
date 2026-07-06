@@ -1,0 +1,59 @@
+// =============================================================================
+// 06 - Device / User-Specific Search  (parameterized lookup)
+// -----------------------------------------------------------------------------
+// Requirement #6 & #7: Accept a Device ID, Device Name, OR User Name as input
+//                      and return the FULL VS Code + extension picture for ONLY
+//                      that device/user.
+//
+// >>> SET THE SEARCH VALUE HERE <<<  (works for any of the three identifiers)
+let SearchValue = "DESKTOP-EXAMPLE";   // e.g. "DESKTOP-AB12CD", a DeviceId GUID, or "jsmith@contoso.com"
+let Lookback    = 30d;
+// -----------------------------------------------------------------------------
+// Resolve the target device(s) from whichever identifier was supplied:
+let Target =
+    DeviceProcessEvents
+    | where Timestamp > ago(Lookback)
+    | where FileName =~ "Code.exe" and ProcessCommandLine !has "--type="
+    | extend UserName = coalesce(AccountUpn, AccountName)
+    | where DeviceName =~ SearchValue
+         or DeviceId   ==  SearchValue
+         or UserName   =~ SearchValue
+    | summarize arg_max(Timestamp, FolderPath, ProcessVersionInfoProductVersion, UserName)
+        by DeviceId, DeviceName
+    | project DeviceId, DeviceName, UserName,
+              VSCodeInstallPath   = FolderPath,
+              VSCodeVersion       = ProcessVersionInfoProductVersion,
+              VSCodeCollectedAt   = Timestamp;
+// Extensions for the resolved device(s):
+DeviceFileEvents
+| where Timestamp > ago(Lookback)
+| where FolderPath has_any (@"\.vscode\extensions\",
+                            @"\.vscode-insiders\extensions\",
+                            @"\.vscode-server\extensions\")
+| extend ExtensionInstallPath = extract(@"(.*\\extensions\\[^\\]+)", 1, FolderPath)
+| extend ExtFolder = extract(@"\\extensions\\([^\\]+)", 1, FolderPath)
+| where isnotempty(ExtFolder)
+| extend ExtensionVersion = extract(@"-(\d+\.\d+\.\d+[^\\]*)$", 1, ExtFolder)
+| extend ExtensionId      = iff(isnotempty(ExtensionVersion),
+                                extract(@"^(.*)-\d+\.\d+\.\d+", 1, ExtFolder),
+                                ExtFolder)
+| extend ExtensionName    = ExtensionId
+| summarize InstallStatus = make_set(ActionType, 10), ExtLastSeen = max(Timestamp)
+    by DeviceId,
+       ExtensionName, ExtensionId, ExtensionVersion, ExtensionInstallPath
+| join kind=inner Target on DeviceId
+// ---- Requirement #7: the exact output fields, one row per extension ----------
+| project
+        UserName,
+        DeviceName,
+        DeviceId,
+        Timestamp = VSCodeCollectedAt,
+        VSCodeInstallPath,
+        VSCodeVersion,
+        ExtensionInstallPath,
+        ExtensionName,
+        ExtensionId,
+        ExtensionVersion,
+        InstallStatus,
+        ExtLastSeen
+| order by ExtensionId asc

@@ -1,0 +1,40 @@
+// =============================================================================
+// 02 - VS Code Installation Details (Where is VS Code installed + which version)
+// -----------------------------------------------------------------------------
+// Requirement #2: Identify the VS Code installation path and installed version
+//                 for each user/device.
+// Returns: User Name, Device Name, Device ID, Install Path, VS Code Version.
+//
+// Two independent signals are combined:
+//   A) DeviceProcessEvents         -> exact folder the running Code.exe lives in
+//                                     + product version reported by the binary.
+//   B) DeviceTvmSoftwareInventory  -> authoritative "installed software" record
+//                                     (Threat & Vulnerability Management).
+// The process signal is the primary source; TVM is joined in as a fallback /
+// cross-check for the version number.
+// =============================================================================
+let ProcessInstall =
+    DeviceProcessEvents
+    | where Timestamp > ago(30d)
+    | where FileName =~ "Code.exe"
+    | where ProcessCommandLine !has "--type="
+    | extend UserName = coalesce(AccountUpn, AccountName)
+    | summarize arg_max(Timestamp, FolderPath, ProcessVersionInfoProductVersion)
+        by UserName, DeviceName, DeviceId
+    | project UserName, DeviceName, DeviceId,
+              VSCodeInstallPath = FolderPath,
+              VSCodeVersion_Process = ProcessVersionInfoProductVersion,
+              Timestamp;
+let TvmInstall =
+    DeviceTvmSoftwareInventory
+    | where SoftwareName has "visual studio code" or SoftwareName has "vscode"
+    | summarize arg_max(SoftwareVersion, SoftwareName) by DeviceId, DeviceName
+    | project DeviceId, VSCodeVersion_TVM = SoftwareVersion, SoftwareName;
+ProcessInstall
+| join kind=leftouter TvmInstall on DeviceId
+| extend VSCodeVersion = coalesce(VSCodeVersion_Process, VSCodeVersion_TVM)
+| project UserName, DeviceName, DeviceId,
+          VSCodeInstallPath, VSCodeVersion,
+          VSCodeVersion_Process, VSCodeVersion_TVM,
+          CollectedAt = Timestamp
+| order by DeviceName asc
